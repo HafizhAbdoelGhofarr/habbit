@@ -32,6 +32,9 @@ try {
 $sqlFiles = [
     __DIR__ . '/database/migrations/001_initial_schema.sql',
     __DIR__ . '/database/migrations/002_seed_habits.sql',
+    __DIR__ . '/database/migrations/003_habit_schedule.sql',
+    __DIR__ . '/database/migrations/004_habit_skips.sql',
+    __DIR__ . '/database/migrations/005_recurring_habit_skips.sql',
 ];
 
 foreach ($sqlFiles as $file) {
@@ -39,9 +42,23 @@ foreach ($sqlFiles as $file) {
         $log[] = fail("File tidak ditemukan: " . basename($file));
         continue;
     }
-    $sql = file_get_contents($file);
-    $statements = array_filter(array_map('trim', explode(';', $sql)));
     try {
+        if (basename($file) === '003_habit_schedule.sql') {
+            $column = $pdo->query("SHOW COLUMNS FROM {$dbName}.habits LIKE 'schedule_mask'")->fetch();
+            if ($column) {
+                $log[] = ok("Migrasi sudah diterapkan: " . basename($file));
+                continue;
+            }
+        }
+        if (basename($file) === '005_recurring_habit_skips.sql') {
+            $column = $pdo->query("SHOW COLUMNS FROM {$dbName}.habit_skips LIKE 'weekday'")->fetch();
+            if ($column) {
+                $log[] = ok("Migrasi sudah diterapkan: " . basename($file));
+                continue;
+            }
+        }
+        $sql = file_get_contents($file);
+        $statements = array_filter(array_map('trim', explode(';', $sql)));
         foreach ($statements as $stmt) {
             if ($stmt) $pdo->exec($stmt);
         }

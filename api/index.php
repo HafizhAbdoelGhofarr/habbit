@@ -10,6 +10,7 @@ declare(strict_types=1);
  *   GET/PUT/DELETE  /api/habits?id=X
  *   GET/POST        /api/completions
  *   DELETE          /api/completions?habit_id=X&date=YYYY-MM-DD
+ *   GET             /api/habit-skips?date=YYYY-MM-DD
  *   GET             /api/ping
  */
 
@@ -39,6 +40,7 @@ $resource = $segments[0] ?? '';
 match ($resource) {
     'habits'      => require __DIR__ . '/habits/index.php',
     'completions' => require __DIR__ . '/completions/index.php',
+    'habit-skips' => require __DIR__ . '/habit-skips/index.php',
     'ping'        => respond(['status' => 'ok', 'time' => date(DATE_ATOM)]),
     default       => respondError('Endpoint tidak ditemukan.', 404),
 };

@@ -24,6 +24,13 @@ const habitForm     = document.querySelector('#habitForm');
 const nameInput     = document.querySelector('#newHabitName');
 const appStatus     = document.querySelector('#appStatus');
 const saveIndicator = document.querySelector('.save-indicator');
+const formStatus    = document.querySelector('#formStatus');
+const weekdayPicker = document.querySelector('#weekdayPicker');
+const deleteModal   = document.querySelector('#deleteHabitDialog');
+const deleteName    = document.querySelector('#deleteDialogHabitName');
+const deleteWeekday = document.querySelector('#deleteDialogWeekday');
+const deleteStatus  = document.querySelector('#deleteDialogStatus');
+const deleteButtons = [...document.querySelectorAll('.delete-dialog-actions button')];
 
 // ─── Tanggal & Format ─────────────────────────────────────────────────────────
 const dateKey = date => {
@@ -42,10 +49,12 @@ const weekDayLong  = new Intl.DateTimeFormat('id-ID', { weekday: 'long' });
 // ─── State lokal (cache dari API) ─────────────────────────────────────────────
 let state = {
   habits: [],         // Array<{ id, name, category, reminder_time, ... }>
-  history: {}         // { 'YYYY-MM-DD': Set<habitId> }
+  history: {},        // { 'YYYY-MM-DD': Set<habitId> }
+  skips: {}           // { 'YYYY-MM-DD': Set<habitId> }
 };
 const selectedFilter = { value: 'all' };
 const selectedDate   = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+let pendingDelete = null;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function escapeHTML(value) {
@@ -73,11 +82,27 @@ function completedFor(key) {
   return state.history[key] || new Set();
 }
 
+function isHabitScheduled(habit, date) {
+  const weekday = date.getDay() || 7;
+  const skipped = state.skips[dateKey(date)];
+  return habit.days.includes(weekday) && !(skipped && skipped.has(habit.id));
+}
+
 function datesForWeek() {
   return Array.from({ length: 7 }, (_, i) => {
     const d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     d.setDate(d.getDate() - 6 + i);
     return d;
+  });
+}
+
+function datesForCalendarWeek(date) {
+  const first = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  first.setDate(first.getDate() - (first.getDay() + 6) % 7);
+  return Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(first);
+    day.setDate(first.getDate() + i);
+    return day;
   });
 }
 
@@ -104,21 +129,30 @@ async function apiFetch(path, options = {}) {
 
 /** Muat semua habits aktif dari server */
 async function loadHabits() {
-  state.habits = await apiFetch('/habits');
+  state.habits = await apiFetch('/habits/');
 }
 
-/** Muat completions untuk 7 hari terakhir dan hari ini */
-async function loadCompletions() {
-  // Reset history
-  state.history = {};
-  const rows = await apiFetch('/completions'); // 7 hari
-  // rows = [{ habit_id, completed_on, count }] — agregat per tanggal
-  // Kita perlu detail per tanggal; ambil masing-masing hari yang perlu
-  const days = datesForWeek().map(d => dateKey(d));
+async function loadCompletionsForDates(dates) {
+  const days = [...new Set(dates.map(dateKey))];
   await Promise.all(days.map(async day => {
-    const items = await apiFetch(`/completions?date=${day}`);
-    state.history[day] = new Set(items.map(r => r.habit_id));
+    const hasHistory = Object.prototype.hasOwnProperty.call(state.history, day);
+    const hasSkips = Object.prototype.hasOwnProperty.call(state.skips, day);
+    if (hasHistory && hasSkips) return;
+
+    const [items, skippedHabitIds] = await Promise.all([
+      hasHistory ? Promise.resolve(null) : apiFetch(`/completions/?date=${day}`),
+      hasSkips ? Promise.resolve(null) : apiFetch(`/habit-skips/?date=${day}`)
+    ]);
+    if (items) state.history[day] = new Set(items.map(item => item.habit_id));
+    if (skippedHabitIds) state.skips[day] = new Set(skippedHabitIds);
   }));
+}
+
+/** Muat completions untuk ringkasan 7 hari dan pekan kalender yang dibuka */
+async function loadCompletions() {
+  state.history = {};
+  state.skips = {};
+  await loadCompletionsForDates([...datesForWeek(), ...datesForCalendarWeek(selectedDate)]);
 }
 
 /** Toggle completion — POST atau DELETE */
@@ -126,11 +160,11 @@ async function toggleCompletion(habitId, date) {
   const done = completedFor(date);
   if (done.has(habitId)) {
     // Batalkan
-    await apiFetch(`/completions?habit_id=${habitId}&date=${date}`, { method: 'DELETE' });
+    await apiFetch(`/completions/?habit_id=${habitId}&date=${date}`, { method: 'DELETE' });
     done.delete(habitId);
   } else {
     // Tandai selesai
-    await apiFetch('/completions', {
+    await apiFetch('/completions/', {
       method: 'POST',
       body: JSON.stringify({ habit_id: habitId, date })
     });
@@ -141,24 +175,30 @@ async function toggleCompletion(habitId, date) {
 
 // ─── Render functions ─────────────────────────────────────────────────────────
 function renderStats() {
-  const done   = completedFor(todayKey);
-  const habitIds = new Set(state.habits.map(h => h.id));
+  const selectedKey = dateKey(selectedDate);
+  const selectedLabel = selectedKey === todayKey ? 'hari ini' : shortDate.format(selectedDate);
+  const done   = completedFor(selectedKey);
+  const scheduledHabits = state.habits.filter(h => isHabitScheduled(h, selectedDate));
+  const habitIds = new Set(scheduledHabits.map(h => h.id));
   const completedCount = [...done].filter(id => habitIds.has(id)).length;
-  const total   = state.habits.length;
+  const total   = scheduledHabits.length;
   const percent = total ? Math.round(completedCount / total * 100) : 0;
 
+  document.querySelector('.progress-summary .stat-label').textContent = `Progres ${selectedLabel}`;
   document.querySelector('#progressNumber').textContent  = `${completedCount}/${total}`;
   document.querySelector('#progressPercent').textContent = `${percent}%`;
+  document.querySelector('#progressTrack').setAttribute('aria-label', `Progres kebiasaan ${selectedLabel}`);
   document.querySelector('#progressTrack').setAttribute('aria-valuenow', String(percent));
-  document.querySelector('#progressTrack').setAttribute('aria-valuetext', `${completedCount} dari ${total} kebiasaan selesai`);
+  document.querySelector('#progressTrack').setAttribute('aria-valuetext', `${completedCount} dari ${total} kebiasaan selesai ${selectedLabel}`);
   document.querySelector('#progressBar').style.width = `${percent}%`;
   document.querySelector('#progressCaption').textContent = total
-    ? completedCount === total ? 'Semua kebiasaan hari ini selesai' : `${total - completedCount} kebiasaan menunggu diselesaikan`
-    : 'Tambahkan kebiasaan untuk memulai';
+    ? completedCount === total ? `Semua kebiasaan ${selectedLabel} selesai` : `${total - completedCount} kebiasaan menunggu diselesaikan`
+    : state.habits.length ? `Tidak ada kebiasaan dijadwalkan ${selectedLabel}.` : 'Tambahkan kebiasaan untuk memulai';
 
   document.querySelector('#weekBlocks').innerHTML = datesForWeek().map(date => {
     const key   = dateKey(date);
-    const count = completedFor(key).size;
+    const scheduledIds = new Set(state.habits.filter(h => isHabitScheduled(h, date)).map(h => h.id));
+    const count = [...completedFor(key)].filter(id => scheduledIds.has(id)).length;
     const day   = weekDayShort.format(date).replace('.', '');
     const label = `${weekDayLong.format(date)}, ${date.getDate()} ${new Intl.DateTimeFormat('id-ID', { month: 'long' }).format(date)}: ${count} kebiasaan selesai`;
     return `<span class="week-block${count ? ' is-active' : ''}" role="listitem" aria-label="${escapeHTML(label)}">
@@ -168,25 +208,33 @@ function renderStats() {
   }).join('');
 
   habitCountEl.textContent = `${total} kebiasaan`;
-  document.querySelector('#habitSummary').textContent = total
-    ? 'Kebiasaan dikelompokkan berdasarkan waktu.'
-    : 'Daftar rutinitas untuk hari ini.';
 }
 
 function renderHabits() {
-  const done = completedFor(todayKey);
-  const visibleHabits = state.habits.filter(h => {
+  const selectedKey = dateKey(selectedDate);
+  const selectedLabel = selectedKey === todayKey ? 'hari ini' : shortDate.format(selectedDate);
+  const done = completedFor(selectedKey);
+  const scheduledHabits = state.habits.filter(h => isHabitScheduled(h, selectedDate));
+  document.querySelector('#habitsTitle').textContent = selectedKey === todayKey
+    ? 'Kebiasaan hari ini'
+    : `Kebiasaan ${shortDate.format(selectedDate)}`;
+  document.querySelector('#habitSummary').textContent = scheduledHabits.length
+    ? 'Kebiasaan dikelompokkan berdasarkan waktu.'
+    : state.habits.length
+      ? 'Tidak ada kebiasaan yang dijadwalkan untuk tanggal ini.'
+      : `Daftar rutinitas untuk ${selectedLabel}.`;
+  const visibleHabits = scheduledHabits.filter(h => {
     if (selectedFilter.value === 'pending')   return !done.has(h.id);
     if (selectedFilter.value === 'completed') return done.has(h.id);
     return true;
   });
 
-  const scheduledHabits = visibleHabits.filter(h => minutesFor(h.reminder_time) !== null);
+  const timedHabits = visibleHabits.filter(h => minutesFor(h.reminder_time) !== null);
   const dayparts = [
     { label: 'Fleksibel', flexible: true, habits: visibleHabits.filter(h => minutesFor(h.reminder_time) === null) },
-    { label: 'Pagi',   habits: scheduledHabits.filter(h => minutesFor(h.reminder_time) < 12 * 60) },
-    { label: 'Siang',  habits: scheduledHabits.filter(h => minutesFor(h.reminder_time) >= 12 * 60 && minutesFor(h.reminder_time) < 18 * 60) },
-    { label: 'Malam',  habits: scheduledHabits.filter(h => minutesFor(h.reminder_time) >= 18 * 60) }
+    { label: 'Pagi',   habits: timedHabits.filter(h => minutesFor(h.reminder_time) < 12 * 60) },
+    { label: 'Siang',  habits: timedHabits.filter(h => minutesFor(h.reminder_time) >= 12 * 60 && minutesFor(h.reminder_time) < 18 * 60) },
+    { label: 'Malam',  habits: timedHabits.filter(h => minutesFor(h.reminder_time) >= 18 * 60) }
   ];
 
   habitListEl.innerHTML = dayparts.filter(g => g.habits.length).map(group => {
@@ -218,31 +266,29 @@ function renderHabits() {
   if (!state.habits.length) {
     document.querySelector('#emptyTitle').textContent = 'Belum ada kebiasaan';
     document.querySelector('#emptyDescription').textContent = 'Tambahkan rutinitas pertama untuk mengisi daftar ini.';
+  } else if (!scheduledHabits.length) {
+    document.querySelector('#emptyTitle').textContent = 'Tidak ada jadwal kebiasaan';
+    document.querySelector('#emptyDescription').textContent = 'Kebiasaan yang ada dijadwalkan pada hari lain.';
   } else {
     document.querySelector('#emptyTitle').textContent = 'Tidak ada kebiasaan di sini';
     document.querySelector('#emptyDescription').textContent = 'Coba filter lain untuk melihat daftar kebiasaan.';
   }
-  document.querySelector('#emptyAddBtn').hidden = state.habits.length > 0;
+  document.querySelector('#emptyAddBtn').hidden = scheduledHabits.length > 0;
   document.querySelector('#listFooter').textContent = state.habits.length
     ? 'Perubahan tersimpan di server'
     : 'Daftar kebiasaanmu masih kosong';
 }
 
 function renderCalendar() {
-  const weekStart = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
-  weekStart.setDate(weekStart.getDate() - (weekStart.getDay() + 6) % 7);
-  const dates = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(weekStart);
-    d.setDate(weekStart.getDate() + i);
-    return d;
-  });
+  const dates = datesForCalendarWeek(selectedDate);
   const rangeFormat = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' });
   document.querySelector('#calendarWeek').textContent = `${rangeFormat.format(dates[0])} – ${rangeFormat.format(dates[6])}`;
   document.querySelector('#calendarDays').innerHTML = dates.map(date => {
     const key        = dateKey(date);
     const isSelected = key === dateKey(selectedDate);
     const isToday    = key === todayKey;
-    const completions = completedFor(key).size;
+    const scheduledIds = new Set(state.habits.filter(h => isHabitScheduled(h, date)).map(h => h.id));
+    const completions = [...completedFor(key)].filter(id => scheduledIds.has(id)).length;
     const dayLabel   = `${weekDayLong.format(date)}, ${date.getDate()} ${new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(date)}`;
     const status     = completions ? `, ${completions} kebiasaan selesai` : ', belum ada kebiasaan selesai';
     return `<button type="button" class="calendar-day${isSelected ? ' selected' : ''}${isToday ? ' today' : ''}" data-date="${key}" aria-label="${escapeHTML(dayLabel + status)}" aria-pressed="${isSelected}">
@@ -251,13 +297,17 @@ function renderCalendar() {
       ${completions ? '<span class="calendar-dot" aria-hidden="true"></span>' : ''}
     </button>`;
   }).join('');
-  const selectedCount = completedFor(dateKey(selectedDate)).size;
+  const selectedIds = new Set(state.habits.filter(h => isHabitScheduled(h, selectedDate)).map(h => h.id));
+  const selectedCount = [...completedFor(dateKey(selectedDate))].filter(id => selectedIds.has(id)).length;
   document.querySelector('#calendarSelected').innerHTML = `<strong>${escapeHTML(shortDate.format(selectedDate))}</strong> · ${selectedCount} kebiasaan selesai`;
 }
 
 function renderInsight() {
   const week    = datesForWeek();
-  const counts  = week.map(d => completedFor(dateKey(d)).size);
+  const counts  = week.map(date => {
+    const scheduledIds = new Set(state.habits.filter(h => isHabitScheduled(h, date)).map(h => h.id));
+    return [...completedFor(dateKey(date))].filter(id => scheduledIds.has(id)).length;
+  });
   const peak    = Math.max(...counts);
   const dayNames = week.map(d => weekDayShort.format(d).replace('.', ''));
   const activeIndex = counts.findIndex(c => c === peak && c > 0);
@@ -291,6 +341,81 @@ function render() {
   renderInsight();
 }
 
+function openDeleteDialog(habit) {
+  const weekday = selectedDate.getDay() || 7;
+  const weekdayLabel = weekDayLong.format(selectedDate);
+  pendingDelete = {
+    id: habit.id,
+    name: habit.name,
+    weekday,
+    weekdayLabel,
+    date: dateKey(selectedDate)
+  };
+  deleteName.textContent = habit.name;
+  deleteWeekday.textContent = weekdayLabel;
+  document.querySelector('#deleteForWeekday').textContent = `Hapus hari ${weekdayLabel} saja`;
+  deleteStatus.textContent = '';
+  deleteModal.showModal();
+}
+
+async function deleteHabit(scope) {
+  if (!pendingDelete) return;
+
+  const habit = pendingDelete;
+  deleteButtons.forEach(button => { button.disabled = true; });
+
+  try {
+    if (scope === 'weekday') {
+      const result = await apiFetch(
+        `/habits/?id=${habit.id}&weekday=${habit.weekday}&date=${habit.date}`,
+        { method: 'DELETE' }
+      );
+      if (result.deleted) {
+        state.habits = state.habits.filter(item => item.id !== habit.id);
+        Object.values(state.history).forEach(done => done.delete(habit.id));
+        announce(`${habit.name} dihapus karena tidak memiliki hari jadwal lain.`);
+      } else {
+        Object.keys(state.history).forEach(date => {
+          const dateObject = new Date(`${date}T00:00:00`);
+          const dateWeekday = dateObject.getDay() || 7;
+          if (date >= habit.date && dateWeekday === habit.weekday) {
+            if (!state.skips[date]) state.skips[date] = new Set();
+            state.skips[date].add(habit.id);
+            state.history[date].delete(habit.id);
+          }
+        });
+        announce(`${habit.name} tidak lagi dijadwalkan setiap ${habit.weekdayLabel}.`);
+      }
+    } else {
+      await apiFetch(`/habits/?id=${habit.id}`, { method: 'DELETE' });
+      state.habits = state.habits.filter(item => item.id !== habit.id);
+      Object.values(state.history).forEach(done => done.delete(habit.id));
+      announce(`${habit.name} dihapus untuk semua hari.`);
+    }
+
+    setSaveStatus(true);
+    deleteModal.close();
+    render();
+  } catch (err) {
+    setSaveStatus(false);
+    deleteStatus.textContent = 'Gagal menghapus kebiasaan. Coba lagi.';
+  } finally {
+    deleteButtons.forEach(button => { button.disabled = false; });
+  }
+}
+
+document.querySelector('#closeDeleteDialog').addEventListener('click', () => deleteModal.close());
+document.querySelector('#cancelDelete').addEventListener('click', () => deleteModal.close());
+document.querySelector('#deleteForWeekday').addEventListener('click', () => deleteHabit('weekday'));
+document.querySelector('#deleteForAllDays').addEventListener('click', () => deleteHabit('all'));
+deleteModal.addEventListener('click', event => {
+  if (event.target === deleteModal) deleteModal.close();
+});
+deleteModal.addEventListener('close', () => {
+  pendingDelete = null;
+  deleteStatus.textContent = '';
+});
+
 // ─── Event: Toggle & Delete habit ────────────────────────────────────────────
 habitListEl.addEventListener('click', async event => {
   const button = event.target.closest('button[data-action]');
@@ -301,13 +426,15 @@ habitListEl.addEventListener('click', async event => {
   if (!habit) return;
 
   if (button.dataset.action === 'toggle') {
+    const completionDate = dateKey(selectedDate);
+    const completionLabel = dateKey(selectedDate) === todayKey ? 'hari ini' : shortDate.format(selectedDate);
     button.disabled = true;
     try {
-      await toggleCompletion(habitId, todayKey);
+      await toggleCompletion(habitId, completionDate);
       setSaveStatus(true);
       render();
-      const done = completedFor(todayKey);
-      announce(`${habit.name} ${done.has(habitId) ? 'ditandai selesai' : 'ditandai belum selesai'}.`);
+      const done = completedFor(completionDate);
+      announce(`${habit.name} ${done.has(habitId) ? 'ditandai selesai' : 'ditandai belum selesai'} ${completionLabel}.`);
     } catch (err) {
       setSaveStatus(false);
       announce('Gagal menyimpan perubahan. Coba lagi.');
@@ -317,17 +444,8 @@ habitListEl.addEventListener('click', async event => {
     return;
   }
 
-  if (button.dataset.action === 'delete' && window.confirm(`Hapus kebiasaan "${habit.name}"?`)) {
-    try {
-      await apiFetch(`/habits?id=${habitId}`, { method: 'DELETE' });
-      state.habits = state.habits.filter(h => h.id !== habitId);
-      setSaveStatus(true);
-      render();
-      announce(`${habit.name} dihapus.`);
-    } catch (err) {
-      setSaveStatus(false);
-      announce('Gagal menghapus kebiasaan. Coba lagi.');
-    }
+  if (button.dataset.action === 'delete') {
+    openDeleteDialog(habit);
   }
 });
 
@@ -355,6 +473,8 @@ document.querySelector('#closeDialog').addEventListener('click', () => modal.clo
 document.querySelector('#cancelDialog').addEventListener('click', () => modal.close());
 modal.addEventListener('click', event => { if (event.target === modal) modal.close(); });
 
+weekdayPicker.addEventListener('change', () => { formStatus.textContent = ''; });
+
 habitForm.addEventListener('submit', async event => {
   event.preventDefault();
   const name = nameInput.value.trim();
@@ -365,16 +485,25 @@ habitForm.addEventListener('submit', async event => {
     return;
   }
 
+  const days = [...weekdayPicker.querySelectorAll('input[name="days"]:checked')]
+    .map(input => Number(input.value));
+  if (!days.length) {
+    formStatus.textContent = 'Pilih setidaknya satu hari.';
+    weekdayPicker.querySelector('input[name="days"]').focus();
+    return;
+  }
+
   const submitBtn = habitForm.querySelector('button[type="submit"]');
   submitBtn.disabled = true;
 
   try {
-    const newHabit = await apiFetch('/habits', {
+    const newHabit = await apiFetch('/habits/', {
       method: 'POST',
       body: JSON.stringify({
         name,
         category: document.querySelector('#newHabitCategory').value,
-        time:     document.querySelector('#newHabitTime').value
+        time:     document.querySelector('#newHabitTime').value,
+        days
       })
     });
     state.habits.push(newHabit);
@@ -391,16 +520,28 @@ habitForm.addEventListener('submit', async event => {
     announce(`${newHabit.name} ditambahkan ke kebiasaan.`);
   } catch (err) {
     setSaveStatus(false);
-    document.querySelector('#formStatus').textContent = 'Gagal menyimpan. Coba lagi.';
+    formStatus.textContent = 'Gagal menyimpan. Coba lagi.';
   } finally {
     submitBtn.disabled = false;
   }
 });
 
 // ─── Event: Kalender ─────────────────────────────────────────────────────────
+async function selectDate(date) {
+  try {
+    await loadCompletionsForDates(datesForCalendarWeek(date));
+    selectedDate.setTime(date.getTime());
+    render();
+  } catch (err) {
+    console.error(`Gagal memuat kebiasaan untuk ${dateKey(date)}:`, err);
+    announce('Gagal memuat data untuk tanggal tersebut. Coba lagi.');
+  }
+}
+
 function changeWeek(offset) {
-  selectedDate.setDate(selectedDate.getDate() + offset * 7);
-  renderCalendar();
+  const date = new Date(selectedDate);
+  date.setDate(date.getDate() + offset * 7);
+  selectDate(date);
 }
 document.querySelector('#prevWeek').addEventListener('click', () => changeWeek(-1));
 document.querySelector('#nextWeek').addEventListener('click', () => changeWeek(1));
@@ -408,8 +549,7 @@ document.querySelector('#calendarDays').addEventListener('click', event => {
   const button = event.target.closest('button[data-date]');
   if (!button) return;
   const [year, month, day] = button.dataset.date.split('-').map(Number);
-  selectedDate.setFullYear(year, month - 1, day);
-  renderCalendar();
+  selectDate(new Date(year, month - 1, day));
 });
 
 // ─── Navigasi hash ────────────────────────────────────────────────────────────

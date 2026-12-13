@@ -36,7 +36,7 @@ if ($method === 'GET') {
 
     // Tanpa filter: ambil 7 hari terakhir
     $stmt = $db->query(
-        'SELECT hc.habit_id, hc.completed_on, COUNT(*) as count
+        'SELECT hc.completed_on, COUNT(*) as count
          FROM habit_completions hc
          JOIN habits h ON h.id = hc.habit_id
          WHERE hc.completed_on >= CURDATE() - INTERVAL 6 DAY AND h.is_active = 1

@@ -199,6 +199,19 @@
         <option value="Mindfulness">Mindfulness</option>
         <option value="Lainnya">Lainnya</option>
       </select>
+      <fieldset class="schedule-fieldset">
+        <legend class="field-label">Jadwal kebiasaan</legend>
+        <fieldset class="weekday-picker" id="weekdayPicker">
+          <legend class="sr-only">Pilih hari aktif</legend>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="1" /><span>Sen</span></label>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="2" /><span>Sel</span></label>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="3" /><span>Rab</span></label>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="4" /><span>Kam</span></label>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="5" /><span>Jum</span></label>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="6" /><span>Sab</span></label>
+          <label class="weekday-choice"><input type="checkbox" name="days" value="7" /><span>Min</span></label>
+        </fieldset>
+      </fieldset>
       <label class="field-label" for="newHabitTime">Waktu pengingat <span>(opsional)</span></label>
       <input id="newHabitTime" name="time" type="time" />
       <div class="dialog-actions">
@@ -207,6 +220,26 @@
       </div>
       <p class="form-status" id="formStatus" role="status"></p>
     </form>
+  </dialog>
+
+  <dialog class="habit-dialog delete-dialog" id="deleteHabitDialog" aria-labelledby="deleteDialogTitle" aria-describedby="deleteDialogCopy">
+    <div class="dialog-box">
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">Konfirmasi</p>
+          <h2 id="deleteDialogTitle">Hapus kebiasaan?</h2>
+        </div>
+        <button class="close-modal" id="closeDeleteDialog" type="button" aria-label="Tutup konfirmasi">×</button>
+      </div>
+      <p class="delete-dialog-name" id="deleteDialogHabitName"></p>
+      <p class="delete-dialog-copy" id="deleteDialogCopy">Hari <strong id="deleteDialogWeekday"></strong> akan dihapus dari jadwal berulang kebiasaan ini.</p>
+      <p class="delete-dialog-status" id="deleteDialogStatus" role="status"></p>
+      <div class="delete-dialog-actions">
+        <button class="delete-date-btn" id="deleteForWeekday" type="button">Hapus hari ini saja</button>
+        <button class="delete-all-btn" id="deleteForAllDays" type="button">Hapus untuk semua hari</button>
+        <button class="secondary-btn" id="cancelDelete" type="button">Batal</button>
+      </div>
+    </div>
   </dialog>
 
   <p class="sr-only" id="appStatus" role="status" aria-live="polite"></p>
