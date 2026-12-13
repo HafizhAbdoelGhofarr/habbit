@@ -1,0 +1,9 @@
+RewriteEngine On
+
+# Biarkan file statis dan direktori dilayani langsung
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# Arahkan semua request ke api/ menuju api/index.php
+RewriteRule ^api(/.*)?$ api/index.php [QSA,L]
